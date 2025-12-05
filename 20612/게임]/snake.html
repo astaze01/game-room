@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>스네이크</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0e0f12; color: #e7e9ee; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; display: grid; place-items: center; min-height: 100vh; }
+  .wrap { width: 520px; max-width: 92vw; }
+  h1 { margin: 16px 0 12px; font-size: 20px; font-weight: 700; letter-spacing: .2px; }
+  .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .toolbar button { padding: 8px 12px; border: 1px solid #2a2f3a; background: #11141a; color: #e7e9ee; border-radius: 8px; cursor: pointer; font-weight: 600; }
+  .toolbar button:hover { background: #171b22; }
+  #score { margin-left: auto; font-weight: 700; }
+  canvas { width: 480px; height: 480px; max-width: 92vw; aspect-ratio: 1 / 1; display: block; border: 1px solid #2a2f3a; border-radius: 10px; background: url('게임배경.png.png') center/cover no-repeat; }
+  .overlay { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+  .msg { background: rgba(0,0,0,.6); padding: 14px 18px; border-radius: 10px; font-weight: 700; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>스네이크</h1>
+    <div class="toolbar">
+      <button id="start">시작/리셋</button>
+      <button id="pause">일시정지</button>
+      <span id="score">점수: 0</span>
+    </div>
+    <div style="position: relative">
+      <canvas id="game" width="480" height="480"></canvas>
+      <div class="overlay" id="overlay" style="display:none"><div class="msg" id="msg"></div></div>
+    </div>
+  </div>
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const startBtn = document.getElementById('start');
+    const pauseBtn = document.getElementById('pause');
+    const overlay = document.getElementById('overlay');
+    const msg = document.getElementById('msg');
+
+    const GRID = 20;
+    const SIZE = 480;
+    canvas.width = SIZE;
+    canvas.height = SIZE;
+    let CELL = SIZE / GRID;
+    const CLEAR_TARGET = 50;
+
+    let snake = [];
+    let dir = { x: 1, y: 0 };
+    let nextDir = { x: 1, y: 0 };
+    let food = { x: 0, y: 0 };
+    let boost = { x: 0, y: 0, active: false };
+    let speedBoostMs = 0;
+    let score = 0;
+    let timer = null;
+    let running = false;
+    let over = false;
+    let intervalMs = 120;
+    let bgm = new Audio('미로속의 나.mp3');
+    bgm.loop = true;
+    bgm.volume = 0.6;
+    let bgmReady = false;
+
+    function rnd(n) { return Math.floor(Math.random() * n); }
+    function placeFood() {
+      do { food.x = rnd(GRID); food.y = rnd(GRID); }
+      while (snake.some(s => s.x === food.x && s.y === food.y));
+    }
+    function placeBoost() {
+      let x, y;
+      do { x = rnd(GRID); y = rnd(GRID); }
+      while (snake.some(s => s.x === x && s.y === y) || (food.x === x && food.y === y));
+      boost.x = x; boost.y = y; boost.active = true;
+    }
+    function reset() {
+      snake = [];
+      const cx = Math.floor(GRID / 2);
+      const cy = Math.floor(GRID / 2);
+      snake.push({ x: cx - 2, y: cy });
+      snake.push({ x: cx - 1, y: cy });
+      snake.push({ x: cx, y: cy });
+      dir = { x: 1, y: 0 };
+      nextDir = { x: 1, y: 0 };
+      score = 0;
+      scoreEl.textContent = '점수: ' + score;
+      placeFood();
+      boost.active = false;
+      speedBoostMs = 0;
+      intervalMs = 120;
+      running = true;
+      over = false;
+      overlay.style.display = 'none';
+      startLoop();
+    }
+    function collideWall(h) { return h.x < 0 || h.y < 0 || h.x >= GRID || h.y >= GRID; }
+    function collideSelf(h) {
+      for (let i = 0; i < snake.length - 1; i++) { const s = snake[i]; if (s.x === h.x && s.y === h.y) return true; }
+      return false;
+    }
+    function drawCell(x, y, c) { ctx.fillStyle = c; ctx.fillRect(x * CELL, y * CELL, CELL - 1, CELL - 1); }
+    function drawApple(x, y) {
+      const cx = x * CELL + CELL / 2;
+      const cy = y * CELL + CELL / 2 + 2;
+      const r = CELL * 0.38;
+      ctx.fillStyle = '#d62828';
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#7a3b1a';
+      ctx.beginPath();
+      ctx.moveTo(cx - 2, cy - r - 2);
+      ctx.lineTo(cx - 2, cy - r - CELL * 0.2);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#7a3b1a';
+      ctx.stroke();
+      ctx.fillStyle = '#3cb371';
+      ctx.beginPath();
+      ctx.ellipse(cx + 6, cy - r - 4, CELL * 0.16, CELL * 0.1, -0.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    function drawHead(x, y) {
+      drawCell(x, y, '#19b562');
+      const baseX = x * CELL + CELL / 2;
+      const baseY = y * CELL + CELL / 2;
+      const fx = dir.x;
+      const fy = dir.y;
+      const f = CELL * 0.18;
+      const s = CELL * 0.12;
+      const px = -fy;
+      const py = fx;
+      const ex1x = baseX + fx * f + px * s;
+      const ex1y = baseY + fy * f + py * s;
+      const ex2x = baseX + fx * f - px * s;
+      const ex2y = baseY + fy * f - py * s;
+      const er = CELL * 0.08;
+      const pr = CELL * 0.04;
+      const pf = CELL * 0.06;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(ex1x, ex1y, er, 0, Math.PI * 2);
+      ctx.arc(ex2x, ex2y, er, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0a0c10';
+      ctx.beginPath();
+      ctx.arc(ex1x + fx * pf, ex1y + fy * pf, pr, 0, Math.PI * 2);
+      ctx.arc(ex2x + fx * pf, ex2y + fy * pf, pr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    function render() {
+      ctx.clearRect(0, 0, SIZE, SIZE);
+      drawApple(food.x, food.y);
+      if (boost.active) drawCell(boost.x, boost.y, '#4af');
+      for (let i = 0; i < snake.length - 1; i++) drawCell(snake[i].x, snake[i].y, '#2ddc7a');
+      const h = snake[snake.length - 1];
+      drawHead(h.x, h.y);
+    }
+    function step() {
+      if (!running || over) return;
+      dir = nextDir;
+      const head = { x: snake[snake.length - 1].x + dir.x, y: snake[snake.length - 1].y + dir.y };
+      if (collideWall(head) || collideSelf(head)) {
+        over = true;
+        running = false;
+        msg.textContent = '게임 오버 — 점수 ' + score + '\n시작/리셋 버튼을 누르세요';
+        overlay.style.display = 'grid';
+        stopLoop();
+        render();
+        return;
+      }
+      snake.push(head);
+      if (boost.active && head.x === boost.x && head.y === boost.y) { speedBoostMs = 5000; boost.active = false; startLoop(); }
+      if (head.x === food.x && head.y === food.y) {
+        score += 1;
+        scoreEl.textContent = '점수: ' + score;
+        if (score >= CLEAR_TARGET) {
+          over = true;
+          running = false;
+          msg.textContent = '클리어! — 점수 ' + score + '\n시작/리셋 버튼을 누르세요';
+          overlay.style.display = 'grid';
+          stopLoop();
+          render();
+          return;
+        }
+        placeFood();
+        if (!boost.active && Math.random() < 0.3) placeBoost();
+      } else {
+        snake.shift();
+      }
+      render();
+    }
+    function stopLoop() { if (timer) { clearInterval(timer); timer = null; } }
+    function startLoop() {
+      stopLoop();
+      intervalMs = speedBoostMs > 0 ? 60 : 120;
+      timer = setInterval(() => {
+        if (speedBoostMs > 0) { speedBoostMs = Math.max(0, speedBoostMs - intervalMs); if (speedBoostMs === 0) { startLoop(); } }
+        step();
+      }, intervalMs);
+    }
+    function setDir(nx, ny) { if (over) return; if (!running) return; if (nx === -dir.x && ny === -dir.y) return; nextDir = { x: nx, y: ny }; }
+    window.addEventListener('keydown', e => {
+      if (e.key === 'ArrowUp' || e.key === 'w') setDir(0, -1);
+      else if (e.key === 'ArrowDown' || e.key === 's') setDir(0, 1);
+      else if (e.key === 'ArrowLeft' || e.key === 'a') setDir(-1, 0);
+      else if (e.key === 'ArrowRight' || e.key === 'd') setDir(1, 0);
+      else if (e.key === ' ') { if (over) return; running = !running; if (!running) { msg.textContent = '일시정지'; overlay.style.display = 'grid'; stopLoop(); bgm.pause(); } else { overlay.style.display = 'none'; startLoop(); bgm.play().catch(() => {}); } }
+    });
+    startBtn.addEventListener('click', () => { reset(); if (!bgmReady) { bgm.play().then(() => { bgmReady = true; }).catch(() => {}); } else { bgm.play().catch(() => {}); } });
+    pauseBtn.addEventListener('click', () => { if (over) return; running = !running; if (!running) { msg.textContent = '일시정지'; overlay.style.display = 'grid'; stopLoop(); bgm.pause(); } else { overlay.style.display = 'none'; startLoop(); bgm.play().catch(() => {}); } });
+    reset();
+  </script>
+</body>
+</html>
